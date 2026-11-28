@@ -13,9 +13,9 @@ import (
 // The core that eval runs: a scrap and the scraps it refers to, after type
 // checking, as one program, with names resolved to binders, literals
 // decoded, pipes turned into calls and both kinds of function turned into
-// lambdas with arms. Lowering makes it; allocation (alloc.go) then assigns
-// each binder a slot of a frame, and each lambda its captures, in side
-// tables.
+// lambdas with arms. Lowering makes it; optimisation (inline.go) may then
+// translate it into another; allocation (alloc.go) then assigns each binder
+// a slot of a frame, and each lambda its captures, in side tables.
 //
 // Scraps are partial programs: the scraps that a scrap refers to are
 // bindings of an outer where-group, in the order that they depend on each

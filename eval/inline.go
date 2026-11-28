@@ -25,9 +25,12 @@ import (
 // The most nodes that a function may have to be inlined by size, and the
 // most nodes that may be inlined so into one function. An inlined call
 // keeps its slots in the caller's frame, so inlining more can make frames
-// so large that calls get slower; BENCHMARK.md has the sweep.
+// so large that calls get slower. A sweep of 0 to 160 counting
+// instructions: below 20, AccessLog gets slower (+17% at 0); from 20 to 40
+// nothing changes but AccessLogLib, best at 20; from 60, AccessLog gains
+// 1% while AccessLogLib loses 1 to 2% and compiles 19 to 29% slower.
 const (
-	inlineMax    = 40
+	inlineMax    = 20
 	inlineBudget = 4 * inlineMax
 )
 
@@ -620,15 +623,6 @@ func (p *inliner) fresh(b int32) int32 {
 	p.subst = append(p.subst, -1)
 	p.grow()
 	return nb
-}
-
-// clones copies each of the nodes ns made.
-func (p *inliner) clones(ns []int32, start, end cnode, pending *[]int32) []int32 {
-	xs := make([]int32, len(ns))
-	for i, n := range ns {
-		xs[i] = int32(p.clone(cnode(n), start, end, pending))
-	}
-	return xs
 }
 
 // clone copies the node n made, of the lambda from start to end that is
