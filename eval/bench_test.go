@@ -132,7 +132,7 @@ func BenchmarkEval(b *testing.B) {
 			if res.Sort {
 				b.Fatal("cannot evaluate a type")
 			}
-			c, err := compile(e.units(scrap), &e.reg, e.vars, e.shapes, e.limit)
+			c, err := compile(e.units(scrap), &e.reg, e.vars, e.shapes, e.limit, true)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -170,7 +170,7 @@ func BenchmarkCompile(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			for _, p := range programs {
-				if _, err := compile(p.units, &p.e.reg, p.e.vars, p.e.shapes, p.e.limit); err != nil {
+				if _, err := compile(p.units, &p.e.reg, p.e.vars, p.e.shapes, p.e.limit, true); err != nil {
 					b.Fatal(err)
 				}
 			}

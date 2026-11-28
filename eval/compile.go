@@ -55,7 +55,7 @@ const (
 	opVar       // A: the binder it reads.
 	opCall      // A: the function. B: the argument.
 	opCallN     // A..B: the function, then two or more arguments.
-	opCallKnown // A..B: the binder of the function, which is a function literal, then the function, then as many arguments as it takes.
+	opCallKnown // A..B: the lambda it calls, then the function, whose value is a closure of that lambda, then as many arguments as it takes. Made by optimisation, as are matches.
 
 	// Operators. A, B: the operands, of the types that the op names, which
 	// the checker settled on.
@@ -216,9 +216,6 @@ type binder struct {
 	src   int32    // the source it is in
 	where ast.Node // its Where node, or None for a parameter, pattern name or scrap
 	sort  bool
-	// The lambda that its value is, if that is a function literal, or
-	// none. A call compiled before the lambda finds it here.
-	fn cnode
 	// The index in uses of what its annotation, or a sort binding's type,
 	// refers to.
 	types int32
@@ -367,8 +364,8 @@ type unit struct {
 // Free names that they don't bind refer to globals. Tags and record keys
 // are interned in the label table of shapes, and the shapes of records in
 // shapes. limit stops its evaluations, shared with the environment's other
-// cores.
-func compile(units []unit, reg *types.Registry, globals variables, shapes *shapeTable, limit *limit) (*core, error) {
+// cores. opt says whether to optimise it, or only lower and allocate it.
+func compile(units []unit, reg *types.Registry, globals variables, shapes *shapeTable, limit *limit, opt bool) (*core, error) {
 	root := int32(len(units) - 1)
 	c := compiler{
 		core:     core{labels: shapes.labels, table: shapes, limit: limit, spans: []span{{0, root}}},
@@ -377,9 +374,6 @@ func compile(units []unit, reg *types.Registry, globals variables, shapes *shape
 		globals:  globals,
 		builtins: make(map[string]int32),
 		scraps:   make([]int32, len(units)),
-		inlines:  make(map[int32]inlinable),
-		imported: make(map[int32]int32),
-		exports:  make([]map[string]int32, len(units)),
 	}
 	c.srcs = make([]source, len(units))
 	for i, u := range units {
@@ -420,6 +414,9 @@ func compile(units []unit, reg *types.Registry, globals variables, shapes *shape
 	if c.err != nil {
 		return nil, c.err
 	}
+	if opt {
+		c.inline()
+	}
 	c.allocate()
 	return &c.core, nil
 }
@@ -428,11 +425,6 @@ func compile(units []unit, reg *types.Registry, globals variables, shapes *shape
 // static part for printing.
 func (c *compiler) scrap() cnode {
 	x := c.src.Expr
-	c.budget = inlineBudget
-	c.export = x
-	for c.src.Kind(c.export) == ast.Where {
-		c.export, _ = c.src.Group(c.export)
-	}
 	v := c.expr(x)
 	if c.static.Has(x) {
 		c.srcs[c.cur].rootStatic = c.open(false)
@@ -521,50 +513,6 @@ type compiler struct {
 	values, types []entry
 	// The printed code being compiled, innermost last.
 	roots []root
-
-	// The functions that calls may be inlined into, by binder; how many
-	// inlined bodies are being compiled; and how many more tokens of code
-	// may be inlined into the function being compiled by size.
-	inlines map[int32]inlinable
-	depth   int
-	budget  int
-	// The unit that each binder bound to an import refers to, and the
-	// binder of each field of each unit whose value is a record literal,
-	// which other scraps may inline calls to.
-	imported map[int32]int32
-	exports  []map[string]int32
-	// The record literal that the current unit's value is, if it is one.
-	export ast.Node
-}
-
-// The most tokens that a function may have to be inlined by size, and the
-// most tokens that may be inlined so into one function. An inlined call
-// keeps its slots in the caller's frame, so inlining more can make frames
-// so large that calls get slower; BENCHMARK.md has the sweep.
-const (
-	inlineMax    = 40
-	inlineBudget = 4 * inlineMax
-)
-
-// An inlinable is a where-bound function literal that isn't recursive, so
-// that a call to it with all its arguments may compile as a match of its
-// arms in the caller's frame.
-type inlinable struct {
-	val   ast.Node
-	arity int
-	src   int32
-	// The number of names in scope where it is bound, of values and of
-	// types, which its body sees.
-	values, types int
-	// The names in scope where it is bound, if that is at the top level of
-	// its scrap, where other scraps may call it from.
-	scope *scope
-	// Whether one call is the only reference to it.
-	once bool
-}
-
-type scope struct {
-	values, types []entry
 }
 
 type entry struct {
@@ -829,9 +777,6 @@ func (c *compiler) expr(x ast.Node) cnode {
 			}
 			return c.span(opRecord, xs, x)
 		}
-		if x == c.export && c.level == 0 && c.depth == 0 {
-			c.exportFields(fields)
-		}
 		s, keys := c.shape(fields)
 		xs := []int32{int32(none), s}
 		for i := range fields.Len() {
@@ -934,21 +879,6 @@ func (c *compiler) call(x, fn, arg ast.Node) cnode {
 	}
 	slices.Reverse(args)
 	if len(args) == 1 {
-		if arms := c.arms(fn); arms != nil {
-			return c.match(fn, c.expr(arg), notInlined, arms)
-		}
-	}
-	if n, ok := c.inline(fn, args); ok {
-		return n
-	}
-	if b, ok := c.known(fn, len(args)); ok {
-		xs := []int32{b, int32(c.expr(fn))}
-		for _, a := range args {
-			xs = append(xs, int32(c.expr(a)))
-		}
-		return c.span(opCallKnown, xs, x)
-	}
-	if len(args) == 1 {
 		return c.node(opCall, int32(c.expr(fn)), int32(c.expr(arg)), x)
 	}
 	xs := []int32{int32(c.expr(fn))}
@@ -958,202 +888,6 @@ func (c *compiler) call(x, fn, arg ast.Node) cnode {
 	return c.span(opCallN, xs, x)
 }
 
-// arms returns the arms of fn, as pairs of pattern and body, if it is a
-// function literal of one argument: a match function of one argument, or a
-// Func node whose body is neither.
-func (c *compiler) arms(fn ast.Node) []ast.Node {
-	switch c.src.Kind(fn) {
-	case ast.Func:
-		param, body := c.src.Func(fn)
-		if k := c.src.Kind(body); k == ast.Func || k == ast.MatchFunc {
-			return nil
-		}
-		return []ast.Node{param, body}
-	case ast.MatchFunc:
-		if c.src.Arity(fn) != 1 {
-			return nil
-		}
-		var arms []ast.Node
-		for _, a := range c.src.Arms(fn) {
-			pats, body := c.src.Arm(a)
-			arms = append(arms, pats[0], body)
-		}
-		return arms
-	}
-	return nil
-}
-
-// match compiles a function literal fn of one argument, applied to arg, as
-// a match in the current frame, which makes neither a closure nor a frame.
-// arms are fn's patterns and bodies, and callee what an inlined call refers
-// to fn by.
-func (c *compiler) match(fn ast.Node, arg cnode, callee int32, arms []ast.Node) cnode {
-	xs := []int32{int32(arg), callee}
-	for i := 0; i < len(arms); i += 2 {
-		scope := len(c.values)
-		xs = append(xs, int32(c.pattern(arms[i], scope)), int32(c.expr(arms[i+1])))
-		c.values = c.values[:scope]
-	}
-	return c.span(opMatch, xs, fn)
-}
-
-// inline compiles the call of fn to args as a match, as if fn's value were
-// written in its place, if fn names an inlinable function of that many
-// arguments that is small enough, or that nothing else refers to. Calls in
-// an inlined body are inlined by size alone, so that its copies stay
-// bounded.
-func (c *compiler) inline(fn ast.Node, args []ast.Node) (cnode, bool) {
-	in, name, i, ok := c.callee(fn)
-	if !ok || in.arity != len(args) {
-		return none, false
-	}
-	se := c.units[in.src].se
-	size := int(se.Last(in.val)-se.First(in.val)) + 1
-	switch {
-	case in.once && c.depth == 0 && in.src == c.cur:
-	case size <= inlineMax && size <= c.budget:
-		c.budget -= size
-	default:
-		return none, false
-	}
-	// The call prints as itself, so it still refers to the name it calls
-	// by, and a lambda that it is in captures it.
-	callee := int32(noName)
-	if name != ast.None {
-		c.use(c.name(c.src.Main(name)))
-		c.refer(name, i, true, true)
-		callee = c.values[i].b
-	}
-	vs := make([]int32, len(args))
-	for i, a := range args {
-		vs[i] = int32(c.expr(a))
-	}
-
-	// The body sees the names in scope where fn is bound, in its own
-	// scrap. It refers to them from this frame, but prints only as part of
-	// fn's value.
-	values, types, roots := c.values, c.types, c.roots
-	outer := scope{values, types}
-	if in.src != c.cur {
-		outer = *in.scope
-		defer c.enter(in.src)()
-	}
-	c.values, c.types, c.roots = slices.Clip(outer.values[:in.values]), slices.Clip(outer.types[:in.types]), nil
-	c.depth++
-	var n cnode
-	if in.arity == 1 {
-		n = c.match(in.val, cnode(vs[0]), callee, c.arms(in.val))
-	} else {
-		xs := append([]int32{int32(in.arity), callee}, vs...)
-		n = c.span(opMatchN, c.fnArms(xs, c.literal(in.val)), in.val)
-	}
-	c.depth--
-	c.values, c.types, c.roots = values, types, roots
-	return n, true
-}
-
-// callee returns the inlinable function that fn names, if any: a binding
-// in scope, or a field of another scrap whose value is a record literal,
-// through an import or a name bound to one. name is the Ident that fn
-// refers to it by, the i'th value in scope, or None.
-func (c *compiler) callee(fn ast.Node) (in inlinable, name ast.Node, i int, ok bool) {
-	se := c.src
-	var key string
-	if se.Kind(fn) == ast.Access {
-		rec, k := se.Access(fn)
-		fn, key = rec, c.name(k)
-	}
-	switch se.Kind(fn) {
-	case ast.Ident:
-		name, i = fn, lookup(c.values, c.name(se.Main(fn)))
-		if i < 0 {
-			return in, ast.None, 0, false
-		}
-		b := c.values[i].b
-		if key == "" {
-			in, ok = c.inlines[b]
-			return in, name, i, ok
-		}
-		u, ok := c.imported[b]
-		if !ok {
-			return in, ast.None, 0, false
-		}
-		in, ok = c.exported(u, key)
-		return in, name, i, ok
-	case ast.Import:
-		if key != "" {
-			in, ok = c.exported(c.units[c.cur].deps[fn], key)
-		}
-	}
-	return in, ast.None, 0, ok
-}
-
-// known returns the binder of the function that fn names, if it is a
-// where-binding whose value is a function literal of arity arguments: a
-// binding in scope, or a field of another scrap whose value is a record
-// literal. Its value is a closure of that literal, without arguments.
-func (c *compiler) known(fn ast.Node, arity int) (int32, bool) {
-	se := c.src
-	var key string
-	if se.Kind(fn) == ast.Access {
-		rec, k := se.Access(fn)
-		fn, key = rec, c.name(k)
-	}
-	b := int32(-1)
-	switch se.Kind(fn) {
-	case ast.Ident:
-		i := lookup(c.values, c.name(se.Main(fn)))
-		if i < 0 {
-			return -1, false
-		}
-		b = c.values[i].b
-		if key != "" {
-			u, ok := c.imported[b]
-			if !ok {
-				return -1, false
-			}
-			b = c.field(u, key)
-		}
-	case ast.Import:
-		if key != "" {
-			b = c.field(c.units[c.cur].deps[fn], key)
-		}
-	}
-	if b < 0 {
-		return -1, false
-	}
-	bd := c.binders[b]
-	if bd.where == ast.None || bd.sort {
-		return -1, false
-	}
-	bse := c.units[bd.src].se
-	_, _, _, val := bse.Where(bd.where)
-	if k := bse.Kind(val); k != ast.Func && k != ast.MatchFunc {
-		return -1, false
-	}
-	return b, literalOf(bse, val).arity == arity
-}
-
-// field returns the binder of the field key of the unit u, if it is a
-// top-level binding there, or -1.
-func (c *compiler) field(u int32, key string) int32 {
-	if b, ok := c.exports[u][key]; ok {
-		return b
-	}
-	return -1
-}
-
-// exported returns the inlinable function that the field key of the unit u
-// is, if it is a top-level binding there.
-func (c *compiler) exported(u int32, key string) (inlinable, bool) {
-	b, ok := c.exports[u][key]
-	if !ok {
-		return inlinable{}, false
-	}
-	in, ok := c.inlines[b]
-	return in, ok && in.scope != nil
-}
-
 // fn compiles a function, a Func node or a match function, in a new frame.
 // A chain of Func nodes, a -> b -> …, is one function that takes an
 // argument per node, and if the chain ends in a match function, its
@@ -1161,11 +895,10 @@ func (c *compiler) exported(u int32, key string) (inlinable, bool) {
 // pattern.
 func (c *compiler) fn(x ast.Node) cnode {
 	u := c.open(true)
-	budget := c.budget
-	c.level, c.budget = c.level+1, inlineBudget
+	c.level++
 	f := c.literal(x)
 	xs := c.fnArms([]int32{u, int32(f.arity)}, f)
-	c.level, c.budget = c.level-1, budget
+	c.level--
 	c.close()
 	return c.span(opLambda, xs, x)
 }
@@ -1244,9 +977,6 @@ func (c *compiler) group(x ast.Node) cnode {
 			b.static = 0 // its uses come below
 		}
 		byNode[w] = c.bind(b)
-		if se.Kind(val) == ast.Import {
-			c.imported[byNode[w]] = c.units[c.cur].deps[val]
-		}
 	}
 
 	for _, w := range binds {
@@ -1276,7 +1006,6 @@ func (c *compiler) group(x ast.Node) cnode {
 	}
 
 	comps := se.Components(binds, nil)
-	c.inlinable(body, binds, comps, byNode)
 
 	xs := []int32{0}
 	for _, comp := range comps {
@@ -1293,7 +1022,6 @@ func (c *compiler) group(x ast.Node) cnode {
 			case opLambda:
 				u := c.range_(v)[0] // its uses
 				c.uses[u].home = b
-				c.binders[b].fn = v
 			case opCompose:
 				_, _, u := c.compose(v)
 				c.uses[u].home = b
@@ -1315,45 +1043,6 @@ func (c *compiler) group(x ast.Node) cnode {
 
 	c.values, c.types = c.values[:values], c.types[:types]
 	return c.span(opWhere, xs, x)
-}
-
-// inlinable notes the group's bindings that calls may be inlined into: the
-// function literals that aren't recursive.
-func (c *compiler) inlinable(body ast.Node, binds []ast.Node, comps []ast.Component, byNode map[ast.Node]int32) {
-	var counts []int
-	var sc *scope
-	for _, comp := range comps {
-		w := comp.Binds[0]
-		_, _, _, val := c.src.Where(w)
-		if k := c.src.Kind(val); comp.Recursive || k != ast.Func && k != ast.MatchFunc {
-			continue
-		}
-		if counts == nil {
-			counts = c.src.References(body, binds)
-			if c.level == 0 {
-				sc = &scope{slices.Clone(c.values), slices.Clone(c.types)}
-			}
-		}
-		// The group's binders are in the order of binds.
-		b := byNode[w]
-		c.inlines[b] = inlinable{val, c.literal(val).arity, c.cur, len(c.values), len(c.types), sc, counts[b-byNode[binds[0]]] == 1}
-	}
-}
-
-// exportFields notes the binder of each field of the record literal that
-// the current unit's value is, whose value is a name.
-func (c *compiler) exportFields(fields ast.Fields) {
-	m := make(map[string]int32)
-	for i := range fields.Len() {
-		v := fields.Value(i)
-		if c.src.Kind(v) != ast.Ident {
-			continue
-		}
-		if j := lookup(c.values, c.name(c.src.Main(v))); j >= 0 {
-			m[c.name(fields.Key(i))] = c.values[j].b
-		}
-	}
-	c.exports[c.cur] = m
 }
 
 // typeName resolves the Ident x in type position: a type variable, a sort

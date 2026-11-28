@@ -171,7 +171,9 @@ func (a *allocator) expr(n cnode) {
 		a.event(evReserve, int32(n), k, a.tick())
 		a.exprs(args)
 		refers := a.refers
-		a.refers = -1
+		if callee != notInlined {
+			a.refers = -1
+		}
 		for i := 0; i < len(arms); i += int(k) + 1 {
 			a.arm(n, arms, i, int(k), true)
 		}
