@@ -416,7 +416,8 @@ func (d dumper) uses(u int32) {
 	}
 }
 
-func compileString(t *testing.T, source string) *core {
+// compileString compiles source, with the optimisation passes if opt.
+func compileString(t *testing.T, source string, opt bool) *core {
 	t.Helper()
 	se, err := parser.ParseExpr(source)
 	if err != nil {
@@ -446,7 +447,7 @@ func compileString(t *testing.T, source string) *core {
 		return nil
 	}
 	units = append(units, unit{se: &se, typed: res.Nodes, deps: deps})
-	c, err := compile(units, &reg, globals, newShapeTable(reg.Labels()), &limit{})
+	c, err := compile(units, &reg, globals, newShapeTable(reg.Labels()), &limit{}, opt)
 	if err != nil {
 		t.Fatalf("compile %q: %v", source, err)
 	}
@@ -478,7 +479,7 @@ func TestCompile(t *testing.T) {
 		// A recursive function's closure is made before its where, whose
 		// closures may capture it.
 		{`f ; f = (x -> g x ; g = y -> f y)`,
-			`(@0 ; >0 new ; >0 ((fill @0 (fn/1 [@1, @0] ^g&0 | >0 -> (match @0 | >0 -> (&1 @0)))) ; >1 (fn/1 [@0] ^f&0 home=g | >0 -> (&0 @0))))`, 2},
+			`(@0 ; >0 new ; >0 ((fill @0 (fn/1 [@1, @0] ^g&0 | >0 -> (match @0 | >0 -> (&1! @0)))) ; >1 (fn/1 [@0] ^f&0 home=g | >0 -> (&0! @0))))`, 2},
 		// A where in a function body takes slots in the function's frame,
 		// here its parameter's, once read.
 		{`x -> (y ; y = x)`, `(fn/1 | >0 -> (@0 ; >0 @0))`, 0},
@@ -553,10 +554,10 @@ func TestCompile(t *testing.T) {
 			`((match@0 1 2 | 1 -> >1 -> @1 | >0 -> _ -> @0) ; >0 (fn/2 home=g | 1 -> >1 -> @1 | >0 -> _ -> @0))`, 2},
 		{`f 1 ; f = a -> b -> a + b`, `((@0 1) ; >0 (fn/2 home=f | >0 -> >1 -> (+ @0 @1)))`, 1},
 		// A large one only if nothing else refers to it.
-		{`f 1 + f 2 ; f = | 0 -> 0 | 1 -> 1 | 2 -> 2 | 3 -> 3 | 4 -> 4 | 5 -> 5 | 6 -> 6 | 7 -> 7 | 8 -> 8 | 9 -> 9 | _ -> 10`,
-			`((+ (@0! 1) (@0! 2)) ; >0 (fn/0 home=f | 0 -> 0 | 1 -> 1 | 2 -> 2 | 3 -> 3 | 4 -> 4 | 5 -> 5 | 6 -> 6 | 7 -> 7 | 8 -> 8 | 9 -> 9 | _ -> 10))`, 1},
-		{`f 1 ; f = | 0 -> 0 | 1 -> 1 | 2 -> 2 | 3 -> 3 | 4 -> 4 | 5 -> 5 | 6 -> 6 | 7 -> 7 | 8 -> 8 | 9 -> 9 | _ -> 10`,
-			`((match 1 | 0 -> 0 | 1 -> 1 | 2 -> 2 | 3 -> 3 | 4 -> 4 | 5 -> 5 | 6 -> 6 | 7 -> 7 | 8 -> 8 | 9 -> 9 | _ -> 10) ; >0 (fn/0 home=f | 0 -> 0 | 1 -> 1 | 2 -> 2 | 3 -> 3 | 4 -> 4 | 5 -> 5 | 6 -> 6 | 7 -> 7 | 8 -> 8 | 9 -> 9 | _ -> 10))`, 1},
+		{`f 1 + f 2 ; f = | 0 -> 0 | 1 -> 1 | 2 -> 2 | 3 -> 3 | 4 -> 4 | 5 -> 5 | 6 -> 6 | 7 -> 7 | 8 -> 8 | 9 -> 9 | 10 -> 10 | 11 -> 11 | 12 -> 12 | 13 -> 13 | 14 -> 14 | 15 -> 15 | 16 -> 16 | 17 -> 17 | 18 -> 18 | 19 -> 19 | _ -> 20`,
+			`((+ (@0! 1) (@0! 2)) ; >0 (fn/0 home=f | 0 -> 0 | 1 -> 1 | 2 -> 2 | 3 -> 3 | 4 -> 4 | 5 -> 5 | 6 -> 6 | 7 -> 7 | 8 -> 8 | 9 -> 9 | 10 -> 10 | 11 -> 11 | 12 -> 12 | 13 -> 13 | 14 -> 14 | 15 -> 15 | 16 -> 16 | 17 -> 17 | 18 -> 18 | 19 -> 19 | _ -> 20))`, 1},
+		{`f 1 ; f = | 0 -> 0 | 1 -> 1 | 2 -> 2 | 3 -> 3 | 4 -> 4 | 5 -> 5 | 6 -> 6 | 7 -> 7 | 8 -> 8 | 9 -> 9 | 10 -> 10 | 11 -> 11 | 12 -> 12 | 13 -> 13 | 14 -> 14 | 15 -> 15 | 16 -> 16 | 17 -> 17 | 18 -> 18 | 19 -> 19 | _ -> 20`,
+			`((match 1 | 0 -> 0 | 1 -> 1 | 2 -> 2 | 3 -> 3 | 4 -> 4 | 5 -> 5 | 6 -> 6 | 7 -> 7 | 8 -> 8 | 9 -> 9 | 10 -> 10 | 11 -> 11 | 12 -> 12 | 13 -> 13 | 14 -> 14 | 15 -> 15 | 16 -> 16 | 17 -> 17 | 18 -> 18 | 19 -> 19 | _ -> 20) ; >0 (fn/0 home=f | 0 -> 0 | 1 -> 1 | 2 -> 2 | 3 -> 3 | 4 -> 4 | 5 -> 5 | 6 -> 6 | 7 -> 7 | 8 -> 8 | 9 -> 9 | 10 -> 10 | 11 -> 11 | 12 -> 12 | 13 -> 13 | 14 -> 14 | 15 -> 15 | 16 -> 16 | 17 -> 17 | 18 -> 18 | 19 -> 19 | _ -> 20))`, 1},
 		// Values.
 		// On records of a closed type, fields are at static indices.
 		{`{ ..r, a = 1 }.a ; r = { a = 2 }`, `({ a[0] = 1 ..@0 }.a[0] ; >0 { a = 2 })`, 1},
@@ -580,7 +581,7 @@ func TestCompile(t *testing.T) {
 			`(fn/1 | ~~ -> 0 | (>+bytes >0 _) -> 1 | (>+bytes ~00 (+<bytes >0 ~01)) -> 2)`, 0},
 	}
 	for _, tt := range tests {
-		c := compileString(t, tt.source)
+		c := compileString(t, tt.source, true)
 		if c == nil {
 			continue
 		}
@@ -596,7 +597,7 @@ func TestCompile(t *testing.T) {
 }
 
 // TestLower compares cores in the notation with variables, as lowering
-// makes them, before allocation.
+// makes them, before optimisation and allocation.
 func TestLower(t *testing.T) {
 	tests := []struct{ source, core string }{
 		// Where-bindings are variables, in evaluation order.
@@ -607,28 +608,18 @@ func TestLower(t *testing.T) {
 			`((list/map f [2]) ; >n 1 ; >f (fn ^n home=f | >x -> (+ x n)))`},
 		// A recursive function's closure is made, then filled in.
 		{`f ; f = | 0 -> 1 | n -> n * f (n - 1)`,
-			`(f ; >f new ; >f (fill f (fn ^f home=f | 0 -> 1 | >n -> (* n (f! (- n 1))))))`},
-		{`f ; f = (x -> g x ; g = y -> f y)`,
-			`(f ; >f new ; >f ((fill f (fn ^g | >x -> (inline g: x | >y'1 -> (f y'1)))) ; >g (fn ^f home=g | >y -> (f y))))`},
+			`(f ; >f new ; >f (fill f (fn ^f home=f | 0 -> 1 | >n -> (* n (f (- n 1))))))`},
 		{`(a -> (g ; g = b -> a + b + n)) ; n = 1`,
 			`((fn ^n | >a -> (g ; >g (fn ^a ^n home=g | >b -> (+ (+ a b) n)))) ; >n 1)`},
 		// Names bind arguments of a function of more than one.
 		{`| #a -> n -> 0 | _ -> { x = x } -> x`,
 			`(fn | #a -> >n -> 0 | _ -> { x = >x } -> x)`},
-		// A function literal applied directly is a match.
+		// Calls are calls, even of function literals and of where-bound
+		// functions: lowering makes no choices that optimisation makes.
 		{`x -> x |> | #a y -> y | #b -> 0`,
-			`(fn | >x -> (match x | (#a >y) -> y | #b -> 0))`},
-		// An inlined call names the function it calls, which the lambda it is
-		// in captures, to print with.
+			`(fn | >x -> ((fn | (#a >y) -> y | #b -> 0) x))`},
 		{`x -> f (g x) (g x) ; f = a -> b -> a + b ; g = y -> y + 1`,
-			`((fn ^f ^g ^g | >x -> (inline f: (inline g: x | >y'1 -> (+ y'1 1)) (inline g: x | >y'2 -> (+ y'2 1)) | >a'1 -> >b'1 -> (+ a'1 b'1))) ; >f (fn home=f | >a -> >b -> (+ a b)) ; >g (fn home=g | >y -> (+ y 1)))`},
-		// Names that an inlined body sees are the ones where its function is
-		// bound, which may be shadowed at the call.
-		{`1 |> n -> f 2 ; f = x -> x + n ; n = 10`,
-			`((match 1 | >n'1 -> (inline f: 2 | >x'1 -> (+ x'1 n))) ; >n 10 ; >f (fn ^n home=f | >x -> (+ x n)))`},
-		// A known call.
-		{`f 1 + f 2 ; f = | 0 -> 0 | 1 -> 1 | 2 -> 2 | 3 -> 3 | 4 -> 4 | 5 -> 5 | 6 -> 6 | 7 -> 7 | 8 -> 8 | 9 -> 9 | _ -> 10`,
-			`((+ (f! 1) (f! 2)) ; >f (fn home=f | 0 -> 0 | 1 -> 1 | 2 -> 2 | 3 -> 3 | 4 -> 4 | 5 -> 5 | 6 -> 6 | 7 -> 7 | 8 -> 8 | 9 -> 9 | _ -> 10))`},
+			`((fn ^f ^g ^g | >x -> (f (g x) (g x))) ; >f (fn home=f | >a -> >b -> (+ a b)) ; >g (fn home=g | >y -> (+ y 1)))`},
 		// A scrap's value is a variable of the top level.
 		{`x -> x + $"lib.scrap"`,
 			`((fn | >x -> (+ x $0)) ; >$0 0)`},
@@ -636,7 +627,55 @@ func TestLower(t *testing.T) {
 			`(fn | { a = >x ..>r } -> x)`},
 	}
 	for _, tt := range tests {
-		c := compileString(t, tt.source)
+		c := compileString(t, tt.source, false)
+		if c == nil {
+			continue
+		}
+		var s strings.Builder
+		c.dumpVars(&s, c.root)
+		if s.String() != tt.core {
+			t.Errorf("%s\n got: %s\nwant: %s", tt.source, s.String(), tt.core)
+		}
+	}
+}
+
+// TestInline compares cores in the notation with variables, as inlining
+// makes them, before allocation.
+func TestInline(t *testing.T) {
+	tests := []struct{ source, core string }{
+		// A function literal applied to all its arguments is a match.
+		{`x -> x |> | #a y -> y | #b -> 0`,
+			`(fn | >x -> (match x | (#a >y) -> y | #b -> 0))`},
+		{`(a -> b -> a + b) 1 2`,
+			`(match 1 2 | >a -> >b -> (+ a b))`},
+		// A call of a small function that isn't recursive is a match of a
+		// copy of its arms, with fresh names, and names the function it calls,
+		// which the lambda it is in captures, to print with.
+		{`x -> f (g x) (g x) ; f = a -> b -> a + b ; g = y -> y + 1`,
+			`((fn ^f ^g ^g | >x -> (inline f: (inline g: x | >y'1 -> (+ y'1 1)) (inline g: x | >y'2 -> (+ y'2 1)) | >a'1 -> >b'1 -> (+ a'1 b'1))) ; >f (fn home=f | >a -> >b -> (+ a b)) ; >g (fn home=g | >y -> (+ y 1)))`},
+		// The copy refers to what the function does, which the call may
+		// shadow.
+		{`1 |> n -> f 2 ; f = x -> x + n ; n = 10`,
+			`((match 1 | >n'1 -> (inline f: 2 | >x'1 -> (+ x'1 n))) ; >n 10 ; >f (fn ^n home=f | >x -> (+ x n)))`},
+		// A function is known through the fields of record literals, and the
+		// bodies of where-groups, whose names are written before the call.
+		{`r.f 1 ; r = { f = x -> x + 1 }`,
+			`((inline r: 1 | >x'1 -> (+ x'1 1)) ; >r { f = (fn | >x -> (+ x 1)) })`},
+		{`f 1 ; f = (g ; g = x -> x + k ; k = 2)`,
+			`((inline f: 1 | >x'1 -> (+ x'1 k)) ; >f (g ; >k 2 ; >g (fn ^k home=g | >x -> (+ x k))))`},
+		{`y -> (f 1 ; f = x -> x + y)`,
+			`(fn | >y -> ((inline f: 1 | >x'1 -> (+ x'1 y)) ; >f (fn ^y home=f | >x -> (+ x y))))`},
+		// Calls of known functions that aren't inlined, as recursive or large
+		// ones, are known calls.
+		{`f ; f = | 0 -> 1 | n -> n * f (n - 1)`,
+			`(f ; >f new ; >f (fill f (fn ^f home=f | 0 -> 1 | >n -> (* n (f! (- n 1))))))`},
+		{`f ; f = (x -> g x ; g = y -> f y)`,
+			`(f ; >f new ; >f ((fill f (fn ^g | >x -> (inline g: x | >y'1 -> (f! y'1)))) ; >g (fn ^f home=g | >y -> (f! y))))`},
+		{`f 1 + f 2 ; f = | 0 -> 0 | 1 -> 1 | 2 -> 2 | 3 -> 3 | 4 -> 4 | 5 -> 5 | 6 -> 6 | 7 -> 7 | 8 -> 8 | 9 -> 9 | 10 -> 10 | 11 -> 11 | 12 -> 12 | 13 -> 13 | 14 -> 14 | 15 -> 15 | 16 -> 16 | 17 -> 17 | 18 -> 18 | 19 -> 19 | _ -> 20`,
+			`((+ (f! 1) (f! 2)) ; >f (fn home=f | 0 -> 0 | 1 -> 1 | 2 -> 2 | 3 -> 3 | 4 -> 4 | 5 -> 5 | 6 -> 6 | 7 -> 7 | 8 -> 8 | 9 -> 9 | 10 -> 10 | 11 -> 11 | 12 -> 12 | 13 -> 13 | 14 -> 14 | 15 -> 15 | 16 -> 16 | 17 -> 17 | 18 -> 18 | 19 -> 19 | _ -> 20))`},
+	}
+	for _, tt := range tests {
+		c := compileString(t, tt.source, true)
 		if c == nil {
 			continue
 		}
@@ -650,7 +689,7 @@ func TestLower(t *testing.T) {
 
 // A builtin is one constant, however often it is referred to.
 func TestCompileBuiltinsOnce(t *testing.T) {
-	c := compileString(t, `list/map f (list/map f []) ; f = x -> x`)
+	c := compileString(t, `list/map f (list/map f []) ; f = x -> x`, true)
 	if len(c.consts) != 1 {
 		t.Errorf("got consts %v, want only list/map", c.consts)
 	}
@@ -661,7 +700,7 @@ func TestCompileTypes(t *testing.T) {
 	c := compileString(t, `f
 ; f : a => t a -> int = _ -> 1
 ; t : type -> type = a => [#x a, #y (t a), #z u]
-; u : type = { n : int }`)
+; u : type = { n : int }`, true)
 	want := map[string]string{
 		"f": " ^t: ^int",
 		"t": " ^type ^type ^t: ^u:",
@@ -690,7 +729,7 @@ func TestCompileErrors(t *testing.T) {
 		}
 		var reg types.Registry
 		_, globals := bindBuiltIns(&reg)
-		_, err = compile([]unit{{se: &se}}, nil, globals, newShapeTable(reg.Labels()), &limit{})
+		_, err = compile([]unit{{se: &se}}, nil, globals, newShapeTable(reg.Labels()), &limit{}, true)
 		if err == nil || !strings.Contains(err.Error(), tt.err) {
 			t.Errorf("%s: got %v, want %q", tt.source, err, tt.err)
 		}

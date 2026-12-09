@@ -215,7 +215,10 @@ back the same), and `TestInliningAcrossScraps` and
    Allocation reuses a slot once its binder is dead,
    instead of only across arms and after groups. Report frame sizes
    (AccessLog's `lean`, `upsert`, `balance`).
-3. [ ] **Inlining on the IR.** Copy a lambda's arms with fresh binders,
+3. [x] **Inlining on the IR** (#51; `inlineMax` 20 nodes from a sweep;
+   compile instructions −30% for AccessLogLib; AccessLog +0.8% as `node`
+   is called instead of inlined, with `lean`'s frame 15 to 8 slots).
+   Copy a lambda's arms with fresh binders,
    keeping origins (decision 4), instead of lowering its AST again. Same
    heuristic, measured in IR nodes instead of tokens, re-tuned with a
    sweep as BENCHMARK.md's `7b430d4` row did. Known calls become a lookup

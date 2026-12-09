@@ -540,7 +540,7 @@ func (p *program) expr(n cnode) code {
 // unknown function.
 func (p *program) known(n cnode) (*lambdaCode, operand, []operand) {
 	r := p.range_(n)
-	return p.lam(p.binders[r[0]].fn), p.operand(cnode(r[1])), p.operands(r[2:])
+	return p.lam(cnode(r[0])), p.operand(cnode(r[1])), p.operands(r[2:])
 }
 
 // done returns v as the value of a tcode.

@@ -80,10 +80,16 @@ type Environment struct {
 	vars      variables
 	scraps    map[hashKey]*Scrap
 	drafts    map[string]*Scrap // by path
+	// Whether its programs are optimised, or only lowered and allocated.
+	opt bool
 }
 
+// optimise is whether new environments optimise their programs. Tests turn
+// it off, to compare programs' results with and without optimisation.
+var optimise = true
+
 func NewEnvironment() *Environment {
-	env := &Environment{}
+	env := &Environment{opt: optimise}
 	typeScope, vars := bindBuiltIns(&env.reg)
 	env.typeScope = typeScope
 	env.vars = vars
@@ -288,7 +294,7 @@ func (e *Environment) eval(s *Scrap, res types.Result) (value, error) {
 		return value{}, fmt.Errorf("cannot evaluate a type")
 	}
 	if !s.value.valid() {
-		c, err := compile(e.units(s), &e.reg, e.vars, e.shapes, e.limit)
+		c, err := compile(e.units(s), &e.reg, e.vars, e.shapes, e.limit, e.opt)
 		if err != nil {
 			return value{}, err
 		}
