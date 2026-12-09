@@ -49,12 +49,62 @@ with the tutorial.
 - Error recovery in the parser isn't required. Revisit it if an editor or a
   language server needs a tree for broken code.
 
+## An embeddable runtime
+
+The goal behind principle 6: pure policies, written by people other than
+the host's authors, run from hosts in several languages (Go and Python to
+begin with). A Go library embeds poorly elsewhere: every process carries a
+Go runtime, only one per process, with cgo's rules at the boundary, and
+Go's WebAssembly is megabytes. Direction, not yet planned:
+
+- **Go stays the reference implementation**: spec, checker, printer,
+  tooling and tests. Scripts for other runtimes are checked and compiled
+  ahead of time (SPEC.md section 13), and the compiled form is a cache
+  (9.1.1), not the `core` scheme, which is defined on lowering's output.
+- **A small native runtime** loads the compiled core, which carries source
+  and spans so that closures still print. It is an interpreter rather than
+  generated code, so hosts need no compiler, and it exposes a C ABI and a
+  WebAssembly build. Rust (Python bindings) or Zig (small libraries,
+  allocators as parameters) are the candidates.
+- **Memory follows SPEC.md section 13's call shapes.** The runtime takes
+  an allocator from its host:
+  - a scoped call allocates in an arena, freed or reset when the host
+    releases the call, which also makes memory limits exact;
+  - a retained call allocates each step in an arena too, used as a nursery:
+    when the step ends, what the host keeps is copied into a longer-lived
+    heap, apart from what is in it already. Immutability means older values
+    never point to newer ones, so this needs no write barrier;
+  - a step that updates the state in place logs each write into a value
+    older than the step, which only the state can be, and undoes them in
+    reverse when the step fails, so that the platform keeps the old state
+    (SPEC.md section 13); frees of the old state's values wait until the
+    step succeeds. Rolling back then costs as much as the writes, where
+    copying the state first would cost as much as the state;
+  - that heap, and long computations within one call, use reference
+    counting. Cycles arise only within a recursive component of functions,
+    which can share one allocation (measured over the repository's programs,
+    December 2026). A where-clause around a recursive function's lambda can
+    tie data into the cycle, `f = (| 0 -> 0 | n -> r.k (n - 1) ; r = { k
+    = m -> f m })`. Only tests do so, and its printed form, one group,
+    doesn't check (`brokenRoundTrips`), so forbidding it is a candidate.
+- **Measured in Go first.** Copies that reuse could avoid are 7-10% of the
+  bytes that AccessLog and AccessLogLib allocate, and collection costs 1-3%
+  of their CPU against 9-24% for allocation. COMPILE_PLAN.md's step 7 and
+  its growing lists address the copies within Go. Compare the native
+  runtime with the Go evaluator interpreter to interpreter, over the same
+  compiled core, and its allocators with each other within it, where memory
+  management is then the only difference.
+
 ## Deferred
 
 - **Reliability (SPEC principle 5):**
   - Resource limits. Proposal: where evaluation finishes, the result is the
     same everywhere, and running out of time, stack or memory is reported as
-    exactly that.
+    exactly that. Decided: the limits themselves are the host's to set, not
+    the language's (SPEC.md section 13, lifetimes). How much memory a
+    program needs depends on how its host allocates (an arena holds all
+    that a call allocated, a collector only what is live) and on
+    optimisation, so a program may fit under one host and not another.
   - Integer overflow: wrap (as now), fail at runtime, or use arbitrary
     precision. Measure before choosing. COMPILE_PLAN.md's printer argument
     relies on `+` wrapping, and so associating.

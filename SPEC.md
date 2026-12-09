@@ -56,6 +56,10 @@ Principles:
    scrap evaluates the same everywhere. No implicit network, filesystem or
    clock access. Failures are reported at parse, load or check time, not at
    runtime, wherever the type system can rule them out (section 10).
+6. **Embeddable.** A host in any language can run scraps (section 13). The
+   language assumes no runtime of its own, such as a garbage collector:
+   values are immutable, and how long they live is the host's to say. A
+   platform's interface is all that a host and a script share.
 
 ## 1. Notation
 
@@ -702,6 +706,10 @@ canonical core but needs no canonicalisation pass.
 `$core:…` will be the sha256 of a scrap's canonical compact representation,
 which is not yet defined. It is reserved: a `core` hash is an error for now.
 
+What a toolchain compiles a scrap to, optimised and with its frames
+allocated, is not an identity in either scheme: it is a cache of the scrap,
+keyed by its hash and the toolchain's version.
+
 ### 9.2 What this costs and what it keeps
 
 Costs, accepted: two programs that mean the same thing but are spelled
@@ -917,14 +925,18 @@ platform has three parts:
 
 1. **An interface**: a type scrap (7.6) for the contract between script and
    host. A script names a platform by naming its interface.
-2. **A host**: a Go program that runs scripts on the platform, using Go
-   bindings generated from the interface, with the effects written by hand.
-   The `scrap` tool may build in hosts for a few platforms; there is no
-   general way to run a script on a platform by name (section 14).
-3. **A script**: an ordinary scrap whose value has the interface's type. The
-   host checks it against the interface once, when loading it; after that the
-   host calls it without checking, so a script that type-checks cannot violate
-   the contract.
+2. **A host**: a program, in any language, that runs scripts on the
+   platform, using bindings for its language generated from the interface,
+   with the effects written by hand. Go is the first such language. The
+   `scrap` tool may build in hosts for a few platforms; there is no general
+   way to run a script on a platform by name (section 14).
+3. **A script**: an ordinary scrap whose value has the interface's type. It
+   is checked against the interface once: by the host when loading it, or,
+   for a runtime that doesn't check, by the toolchain when compiling it for
+   that runtime (9.1.1). The compiled script records the interface it was
+   checked against, and such a runtime loads only scripts checked against
+   its own. After that the host calls it without checking, so a script that
+   type-checks cannot violate the contract.
 
    The types that a script chooses for the interface's parameters must be
    closed: once it is checked against the interface, no record or enum in
@@ -948,7 +960,8 @@ instead takes an immutable context, made once at startup and passed to each
 request; state that outlives a request belongs to the host's effects, such as
 a database.
 
-**Bindings.** Generated from the interface's type:
+**Bindings.** Generated from the interface's type, for each host language.
+For Go:
 
 | Type | Go |
 |---|---|
@@ -967,11 +980,38 @@ constructor applied to types other than the interface's parameters is named by
 its arguments too, so `response text` and `response json` bind to
 `ResponseText` and `ResponseJson`, while `node msg` binds to `Node`.
 
-**Cancelling.** A host stops a script that runs too long with a
-`context.Context` for its environment, which the evaluator checks every so many
-calls of script functions: every loop of a scrap is a call. It polls the
-deadline against the clock rather than waiting on a timer, since a WebAssembly
-host has one thread, which a running scrap holds.
+**Lifetimes.** A value that a host gets from a script stays valid until the
+host releases it, and no longer. The bindings give a call one of two shapes,
+chosen by the type of what it returns:
+
+- **Scoped**, when the result is plain data: `()`, numbers, text, bytes,
+  and lists, records and enums of plain data. The host reads or copies what
+  it needs, then releases the call, and with it everything the call made. A
+  policy, which returns a decision, is called this way.
+- **Retained**, when the result holds functions or values of the
+  interface's type parameters, which the host can't turn into values of its
+  own: the state that `program s` threads, the continuation of an effect, a
+  view's handlers. Each value that the host keeps lives until the host
+  releases it, beyond the call that made it.
+
+A host may pass a value that it holds back to scripts as often as it likes,
+as the web platform passes a model to both `view` and `update`. When it
+passes a state to the step that replaces it and releases its own handle, the
+script holds the state alone, and an implementation may update it in place.
+A platform that keeps the old state when a step fails, as the web platform
+does, still gets it back: an implementation that updated it in place undoes
+those updates.
+
+How an implementation allocates a call's values is up to it, since no scrap
+can tell: in an arena that it frees when the call is released, for
+instance. A host sets the limits that a call runs under, so whether a
+program fits in its memory may depend on the host and how it allocates.
+
+**Cancelling.** A host stops a script that runs too long with a cancel
+signal for its environment, a `context.Context` in Go, which the evaluator
+checks every so many calls of script functions: every loop of a scrap is a
+call. It polls the deadline against the clock rather than waiting on a
+timer, since a WebAssembly host has one thread, which a running scrap holds.
 
 **Call depth.** Calls in tail position run in constant stack, but each
 non-tail call nests in the host's stack, which a deadline doesn't stop from
